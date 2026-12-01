@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'wouter';
 import { ArrowLeft, Eye, ScrollText, StickyNote, Trash2 } from 'lucide-react';
 import api from '../../services/api';
@@ -61,7 +61,13 @@ export default function Registros() {
       .catch(() => setCategorias([]));
   }, []);
 
-  const [datosCargados, setDatosCargados] = useState([]);
+  // Los datos se guardan junto con el modo en que se pidieron: la vista general
+  // trae pedidos con `total`; las vistas por sector/categoría traen pedidos con
+  // sus items (sin `total`). Calcular con el modo de los datos, y no con el de
+  // los filtros actuales, evita mezclar formatos mientras llega una respuesta.
+  const [carga, setCarga] = useState({ lista: [], porItems: false });
+  const datosCargados = carga.lista;
+  const ultimaConsultaRef = useRef(0);
   const [filtroPago, setFiltroPago] = useState('TODOS');
   const [loading, setLoading] = useState(false);
 
@@ -72,11 +78,12 @@ export default function Registros() {
 
   const obtenerTotalFila = useCallback(
     (p) => {
-      if (!porItems) return p.total;
-      if (p.items) return p.items.reduce((sum, item) => sum + (parseFloat(item.subtotal) || 0), 0).toFixed(2);
-      return 0;
+      if (carga.porItems && Array.isArray(p.items)) {
+        return p.items.reduce((sum, item) => sum + (parseFloat(item.subtotal) || 0), 0).toFixed(2);
+      }
+      return p.total ?? p.total_pedido ?? 0;
     },
-    [porItems]
+    [carga.porItems]
   );
 
   // Filtro por método de pago (en el cliente: los datos del rango ya están cargados)
@@ -107,6 +114,12 @@ export default function Registros() {
   const formatoPesos = (n) => new Intl.NumberFormat('es-AR').format(n);
 
   const cargarHistorial = useCallback(async () => {
+    // Solo se aplica la respuesta de la ÚLTIMA consulta: si el usuario cambia un
+    // filtro mientras otra respuesta viene lenta (p. ej. la base despertando),
+    // esa respuesta vieja ya no pisa a la nueva. Antes quedaban los tickets
+    // contados pero la facturación en $0.
+    const consulta = ++ultimaConsultaRef.current;
+    const pidePorItems = porItems;
     setLoading(true);
     try {
       const rango = `fecha_desde=${fechaDesde} 00:00:00&fecha_hasta=${fechaHasta} 23:59:59`;
@@ -118,16 +131,18 @@ export default function Registros() {
       else url = `/pedidos?${rango}&limite=1000`;
 
       const { data } = await api.get(url);
+      if (consulta !== ultimaConsultaRef.current) return; // respuesta vieja: se descarta
       const resultado = url.startsWith('/pedidos') ? data.pedidos || [] : data.registros || [];
 
-      setDatosCargados(resultado);
+      setCarga({ lista: resultado, porItems: pidePorItems });
     } catch (err) {
+      if (consulta !== ultimaConsultaRef.current) return;
       console.error(err);
-      toast.error('No se pudo cargar el historial.');
+      toast.error(err.response?.data?.mensaje || 'No se pudo cargar el historial.');
     } finally {
-      setLoading(false);
+      if (consulta === ultimaConsultaRef.current) setLoading(false);
     }
-  }, [fechaDesde, fechaHasta, filtroSector, filtroCategoria, toast]);
+  }, [fechaDesde, fechaHasta, filtroSector, filtroCategoria, porItems, toast]);
 
   useEffect(() => {
     cargarHistorial();
@@ -135,7 +150,7 @@ export default function Registros() {
 
   const abrirDetalle = useCallback(
     async (pedido) => {
-      if (porItems && pedido.items) {
+      if (carga.porItems && pedido.items) {
         setPedidoSeleccionado(pedido);
         return;
       }
@@ -150,7 +165,7 @@ export default function Registros() {
         setCargandoDetalle(false);
       }
     },
-    [porItems, toast]
+    [carga.porItems, toast]
   );
 
   const eliminarPedido = useCallback(
@@ -323,7 +338,7 @@ export default function Registros() {
                   <Eye className="h-4 w-4" />
                 </IconButton>
                 {/* Eliminar borra el pedido completo: solo en la vista sin filtros de sector/categoría */}
-                {!porItems && (
+                {!carga.porItems && (
                   <IconButton label="Eliminar registro" size="sm" variant="danger" onClick={() => eliminarPedido(p.id || p.pedido_id)}>
                     <Trash2 className="h-4 w-4" />
                   </IconButton>
@@ -396,7 +411,7 @@ export default function Registros() {
                 {filtroCategoria ? `Total ${nombreCategoria || 'categoría'}` : filtroSector === 'GENERAL' ? 'Total ticket' : 'Total sector'}
               </span>
               <span className="text-lg font-bold">
-                ${porItems ? obtenerTotalFila(pedidoSeleccionado) : pedidoSeleccionado.total}
+                ${obtenerTotalFila(pedidoSeleccionado)}
               </span>
             </div>
           </div>
