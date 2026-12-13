@@ -85,11 +85,15 @@ export default function MenuCajera() {
 
   const agregarAlCarrito = useCallback((itemConfigurado) => {
     let prodVinculadoId = null;
+    let acompStockId = null;
     if (itemConfigurado.acompanamiento_id) {
       const acompOriginal = itemConfigurado.acompanamientos?.find(
         (a) => a.id.toString() === itemConfigurado.acompanamiento_id.toString()
       );
-      if (acompOriginal) prodVinculadoId = acompOriginal.producto_vinculado_id;
+      if (acompOriginal) {
+        prodVinculadoId = acompOriginal.producto_vinculado_id;
+        acompStockId = acompOriginal.stock_id ?? acompOriginal.producto_vinculado_id ?? null;
+      }
     }
 
     const itemCart = {
@@ -101,6 +105,10 @@ export default function MenuCajera() {
       acompanamiento_id: itemConfigurado.acompanamiento_id,
       acompanamiento_nombre: itemConfigurado.acompanamiento_nombre,
       acompanamiento_vinculado_id: prodVinculadoId,
+      // De qué producto sale el stock del item y del acompañamiento (una promo
+      // puede descontar del stock de otro producto, p. ej. del wrap)
+      stock_id: itemConfigurado.stock_id ?? itemConfigurado.id,
+      acomp_stock_id: acompStockId,
       notas: itemConfigurado.instrucciones_especiales,
       destino_id: itemConfigurado.destino.id,
     };

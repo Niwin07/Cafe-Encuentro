@@ -40,8 +40,13 @@ const bloquearPorIds = async (connection, tabla, ids) => {
  * Compartido por cancelar y eliminar (antes estaba duplicado).
  */
 const devolverStockItems = async (connection, pedidoId, estadosExcluidos) => {
+  // stock_producto_id / stock_acomp_producto_id: de qué producto se descontó
+  // al vender. En items anteriores a esas columnas (NULL) se usa el cálculo de
+  // siempre: el propio producto y el producto vinculado al acompañamiento.
   const [items] = await connection.query(`
-    SELECT pi.id, pi.producto_id, pi.cantidad, pi.acompanamiento_id, a.producto_vinculado_id
+    SELECT pi.id, pi.cantidad, pi.acompanamiento_id,
+           COALESCE(pi.stock_producto_id, pi.producto_id) as stock_producto_id,
+           COALESCE(pi.stock_acomp_producto_id, a.producto_vinculado_id) as stock_acomp_producto_id
     FROM pedidos_items pi
     LEFT JOIN acompanamientos a ON pi.acompanamiento_id = a.id
     WHERE pi.pedido_id = ? AND pi.estado NOT IN (?)
@@ -49,11 +54,11 @@ const devolverStockItems = async (connection, pedidoId, estadosExcluidos) => {
   `, [pedidoId, estadosExcluidos]);
 
   for (const item of items) {
-    await connection.query('UPDATE productos SET stock = stock + ? WHERE id = ?', [item.cantidad, item.producto_id]);
+    await connection.query('UPDATE productos SET stock = stock + ? WHERE id = ?', [item.cantidad, item.stock_producto_id]);
 
     if (item.acompanamiento_id) {
-      if (item.producto_vinculado_id) {
-        await connection.query('UPDATE productos SET stock = stock + ? WHERE id = ?', [item.cantidad, item.producto_vinculado_id]);
+      if (item.stock_acomp_producto_id) {
+        await connection.query('UPDATE productos SET stock = stock + ? WHERE id = ?', [item.cantidad, item.stock_acomp_producto_id]);
       } else {
         await connection.query('UPDATE acompanamientos SET stock = stock + ? WHERE id = ?', [item.cantidad, item.acompanamiento_id]);
       }
@@ -105,6 +110,18 @@ const crear = async (req, res, next) => {
       acomps.forEach(a => { if (a.producto_vinculado_id) prodIds.add(a.producto_vinculado_id); });
       const productos = await bloquearPorIds(connection, 'productos', [...prodIds]);
 
+      // Productos que descuentan su stock de otro (p. ej. una promo que usa el
+      // stock del wrap): bloquear también esos productos destino.
+      const destinosFaltantes = [...productos.values()]
+        .map(p => p.stock_vinculado_id)
+        .filter(id => id && !productos.has(id));
+      if (destinosFaltantes.length > 0) {
+        const extra = await bloquearPorIds(connection, 'productos', [...new Set(destinosFaltantes)]);
+        extra.forEach((p, id) => productos.set(id, p));
+      }
+      // De qué producto se descuenta realmente (un solo nivel de vínculo)
+      const productoDeStock = (id) => productos.get(id)?.stock_vinculado_id || id;
+
       // 3. Validar y acumular la DEMANDA TOTAL por producto/acompañamiento.
       //    Antes se validaba cada línea por separado contra el stock original,
       //    así que "3 + 3" de un producto con stock 5 pasaba y dejaba stock -1.
@@ -117,15 +134,18 @@ const crear = async (req, res, next) => {
         if (!producto || !producto.activo) {
           throw errorNegocio(400, `El producto "${producto?.nombre || item.prodId}" no está disponible`);
         }
-        sumar(demandaProductos, producto.id, item.cantidad);
+        const stockProductoId = productoDeStock(producto.id);
+        sumar(demandaProductos, stockProductoId, item.cantidad);
 
+        let stockAcompProductoId = null;
         if (item.acompId) {
           const acomp = acomps.get(item.acompId);
           if (!acomp || !acomp.activo) {
             throw errorNegocio(400, 'El acompañamiento seleccionado no está disponible');
           }
           if (acomp.producto_vinculado_id) {
-            sumar(demandaProductos, acomp.producto_vinculado_id, item.cantidad);
+            stockAcompProductoId = productoDeStock(acomp.producto_vinculado_id);
+            sumar(demandaProductos, stockAcompProductoId, item.cantidad);
           } else {
             sumar(demandaAcomps, acomp.id, item.cantidad);
           }
@@ -133,6 +153,8 @@ const crear = async (req, res, next) => {
 
         return {
           ...item,
+          stockProductoId,
+          stockAcompProductoId,
           precio: producto.precio,
           subtotal: calcularSubtotal(producto.precio, item.cantidad),
           destino_id: producto.destino_id
@@ -176,11 +198,13 @@ const crear = async (req, res, next) => {
         await connection.query(`
           INSERT INTO pedidos_items (
             pedido_id, producto_id, cantidad, precio_unitario, subtotal,
-            acompanamiento_id, instrucciones_especiales, estado, destino_id
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            acompanamiento_id, instrucciones_especiales, estado, destino_id,
+            stock_producto_id, stock_acomp_producto_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `, [
           nuevoId, item.prodId, item.cantidad, item.precio, item.subtotal,
-          item.acompId, item.instrucciones, ESTADOS_PEDIDO_ITEM.PENDIENTE, item.destino_id
+          item.acompId, item.instrucciones, ESTADOS_PEDIDO_ITEM.PENDIENTE, item.destino_id,
+          item.stockProductoId, item.stockAcompProductoId
         ]);
       }
       for (const [id, demanda] of demandaProductos) {

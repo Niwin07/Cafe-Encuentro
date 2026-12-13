@@ -11,7 +11,11 @@ const obtenerTodos = async (filtros = {}) => {
       p.descripcion,
       p.ingredientes,
       p.precio,
-      p.stock,
+      COALESCE(pv.stock, p.stock) as stock,
+      p.stock as stock_propio,
+      p.stock_vinculado_id,
+      pv.nombre as stock_vinculado_nombre,
+      COALESCE(p.stock_vinculado_id, p.id) as stock_id,
       p.stock_minimo,
       p.imagen_url,
       p.activo,
@@ -24,6 +28,7 @@ const obtenerTodos = async (filtros = {}) => {
     FROM productos p
     INNER JOIN categorias c ON p.categoria_id = c.id
     INNER JOIN destinos d ON p.destino_id = d.id
+    LEFT JOIN productos pv ON p.stock_vinculado_id = pv.id
   `;
 
   const condiciones = [];
@@ -76,7 +81,11 @@ const obtenerPorId = async (id) => {
       p.descripcion,
       p.ingredientes,
       p.precio,
-      p.stock,
+      COALESCE(pv.stock, p.stock) as stock,
+      p.stock as stock_propio,
+      p.stock_vinculado_id,
+      pv.nombre as stock_vinculado_nombre,
+      COALESCE(p.stock_vinculado_id, p.id) as stock_id,
       p.stock_minimo,
       p.imagen_url,
       p.activo,
@@ -89,6 +98,7 @@ const obtenerPorId = async (id) => {
     FROM productos p
     INNER JOIN categorias c ON p.categoria_id = c.id
     INNER JOIN destinos d ON p.destino_id = d.id
+    LEFT JOIN productos pv ON p.stock_vinculado_id = pv.id
     WHERE p.id = ?
   `;
 
@@ -108,11 +118,15 @@ const obtenerAcompanamientos = async (productoId) => {
       a.activo,
       a.producto_vinculado_id,
       -- MAGIA AQUÍ: Si tiene producto vinculado, usamos SU stock. Si no, el del acompañamiento.
-      COALESCE(p_link.stock, a.stock) as stock
+      -- Stock efectivo: el del producto vinculado (o del producto al que ESE
+      -- descuenta), o el propio si no hay vínculo. stock_id = de quién se descuenta.
+      COALESCE(p_link2.stock, p_link.stock, a.stock) as stock,
+      COALESCE(p_link.stock_vinculado_id, a.producto_vinculado_id) as stock_id
     FROM acompanamientos a
     INNER JOIN productos_acompanamientos pa ON a.id = pa.acompanamiento_id
     -- Hacemos JOIN con productos para leer el stock vinculado si existe
     LEFT JOIN productos p_link ON a.producto_vinculado_id = p_link.id
+    LEFT JOIN productos p_link2 ON p_link.stock_vinculado_id = p_link2.id
     WHERE pa.producto_id = ? AND a.activo = TRUE
     ORDER BY a.categoria, a.nombre
   `;
@@ -138,10 +152,14 @@ const obtenerAcompanamientosPorProductos = async (productoIds) => {
       a.categoria,
       a.activo,
       a.producto_vinculado_id,
-      COALESCE(p_link.stock, a.stock) as stock
+      -- Stock efectivo: el del producto vinculado (o del producto al que ESE
+      -- descuenta), o el propio si no hay vínculo. stock_id = de quién se descuenta.
+      COALESCE(p_link2.stock, p_link.stock, a.stock) as stock,
+      COALESCE(p_link.stock_vinculado_id, a.producto_vinculado_id) as stock_id
     FROM acompanamientos a
     INNER JOIN productos_acompanamientos pa ON a.id = pa.acompanamiento_id
     LEFT JOIN productos p_link ON a.producto_vinculado_id = p_link.id
+    LEFT JOIN productos p_link2 ON p_link.stock_vinculado_id = p_link2.id
     WHERE pa.producto_id IN (?) AND a.activo = TRUE
     ORDER BY a.categoria, a.nombre
   `;
@@ -161,8 +179,8 @@ const crear = async (producto) => {
   const query = `
     INSERT INTO productos (
       nombre, descripcion, ingredientes, precio, stock, stock_minimo,
-      categoria_id, destino_id, activo
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      categoria_id, destino_id, activo, stock_vinculado_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
 
   const valores = [
@@ -174,7 +192,8 @@ const crear = async (producto) => {
     producto.stock_minimo || 5,
     producto.categoria_id,
     producto.destino_id,
-    producto.activo !== undefined ? producto.activo : true
+    producto.activo !== undefined ? producto.activo : true,
+    producto.stock_vinculado_id || null
   ];
 
   const [result] = await pool.query(query, valores);
@@ -223,6 +242,10 @@ const actualizar = async (id, producto) => {
   if (producto.activo !== undefined) {
     campos.push('activo = ?');
     valores.push(producto.activo);
+  }
+  if (producto.stock_vinculado_id !== undefined) {
+    campos.push('stock_vinculado_id = ?');
+    valores.push(producto.stock_vinculado_id || null);
   }
   if (producto.imagen_url !== undefined) {
     campos.push('imagen_url = ?');
@@ -327,6 +350,22 @@ const asignarAcompanamientos = async (productoId, acompanamientosIds) => {
 };
 
 /**
+ * Datos mínimos para validar vínculos de stock
+ */
+const obtenerInfoVinculo = async (id) => {
+  const [rows] = await pool.query('SELECT id, nombre, stock_vinculado_id FROM productos WHERE id = ?', [id]);
+  return rows[0];
+};
+
+/**
+ * ¿Algún producto descuenta su stock de este?
+ */
+const esDestinoDeVinculo = async (id) => {
+  const [rows] = await pool.query('SELECT 1 FROM productos WHERE stock_vinculado_id = ? LIMIT 1', [id]);
+  return rows.length > 0;
+};
+
+/**
  * Verificar si un producto existe
  */
 const existe = async (id) => {
@@ -350,7 +389,7 @@ const obtenerConStockBajo = async () => {
     FROM productos p
     INNER JOIN categorias c ON p.categoria_id = c.id
     INNER JOIN destinos d ON p.destino_id = d.id
-    WHERE p.stock <= p.stock_minimo AND p.activo = TRUE
+    WHERE p.stock <= p.stock_minimo AND p.activo = TRUE AND p.stock_vinculado_id IS NULL
     ORDER BY (p.stock - p.stock_minimo) ASC
   `;
 
@@ -372,5 +411,7 @@ module.exports = {
   eliminarPermanente,
   asignarAcompanamientos,
   existe,
+  obtenerInfoVinculo,
+  esDestinoDeVinculo,
   obtenerConStockBajo
 };

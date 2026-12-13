@@ -32,25 +32,30 @@ export default function ModalProducto({ producto, carrito, onClose, onConfirm })
       return { enCarritoPrincipal: 0, enCarritoComoAcomp: 0, stockRealProducto: 0, opcionesDisponibles: [], stockPorAcomp: {} };
     }
 
-    const enCarritoPrincipal = carrito.reduce(
-      (acc, item) => (item.id === producto.id ? acc + item.cantidad : acc),
-      0
-    );
-    const enCarritoComoAcomp = carrito.reduce(
-      (acc, item) => (item.acompanamiento_vinculado_id === producto.id ? acc + item.cantidad : acc),
-      0
-    );
+    // Todo se cuenta por "de qué producto sale el stock" (stock_id): una promo
+    // que descuenta del wrap, el wrap suelto y un acompañamiento vinculado al
+    // wrap comparten el mismo stock.
+    const claveItem = (item) => item.stock_id ?? item.id;
+    const claveAcompItem = (item) => item.acomp_stock_id ?? item.acompanamiento_vinculado_id ?? null;
+    const enCarritoDe = (clave, campo) =>
+      carrito.reduce((acc, item) => (campo(item) === clave ? acc + item.cantidad : acc), 0);
+
+    const claveProducto = producto.stock_id ?? producto.id;
+    const enCarritoPrincipal = enCarritoDe(claveProducto, claveItem);
+    const enCarritoComoAcomp = enCarritoDe(claveProducto, claveAcompItem);
     const stockRealProducto = producto.stock - enCarritoPrincipal - enCarritoComoAcomp;
     const opcionesDisponibles = producto.acompanamientos || [];
 
     // Calcula stock de cada acompañamiento en un único recorrido por opción,
     // en lugar de llamar a una función que recorre el carrito en cada render del select.
     const stockPorAcomp = opcionesDisponibles.reduce((acc, op) => {
-      const usoDirecto = carrito.reduce((s, item) => (item.acompanamiento_id == op.id ? s + item.cantidad : s), 0);
-      const usoVinculado = op.producto_vinculado_id
-        ? carrito.reduce((s, item) => (item.id === op.producto_vinculado_id ? s + item.cantidad : s), 0)
-        : 0;
-      acc[op.id] = op.stock - usoDirecto - usoVinculado;
+      const claveOp = op.stock_id ?? op.producto_vinculado_id ?? null;
+      if (claveOp) {
+        // Vinculado a un producto: compite con ese producto y con otros acompañamientos vinculados a él
+        acc[op.id] = op.stock - enCarritoDe(claveOp, claveItem) - enCarritoDe(claveOp, claveAcompItem);
+      } else {
+        acc[op.id] = op.stock - carrito.reduce((s, item) => (item.acompanamiento_id == op.id ? s + item.cantidad : s), 0);
+      }
       return acc;
     }, {});
 

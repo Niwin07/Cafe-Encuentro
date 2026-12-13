@@ -10,9 +10,11 @@ const obtenerTodos = async () => {
       a.activo, 
       a.producto_vinculado_id,
       -- Si hay producto vinculado, mostramos su stock, si no, el del acompañamiento
-      COALESCE(p.stock, a.stock) as stock 
+      -- (si ese producto a su vez descuenta de otro, se usa el de ese otro)
+      COALESCE(p2.stock, p.stock, a.stock) as stock 
     FROM acompanamientos a
     LEFT JOIN productos p ON a.producto_vinculado_id = p.id
+    LEFT JOIN productos p2 ON p.stock_vinculado_id = p2.id
     ORDER BY a.categoria, a.nombre
   `;
   const [rows] = await pool.query(query);
