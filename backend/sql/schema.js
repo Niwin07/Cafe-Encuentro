@@ -115,11 +115,6 @@ CREATE TABLE IF NOT EXISTS pedidos (
 -- Un solo nivel: el producto destino no puede estar vinculado a su vez.
 ALTER TABLE productos ADD COLUMN IF NOT EXISTS stock_vinculado_id INTEGER REFERENCES productos(id) ON DELETE SET NULL;
 
--- De qué producto se descontó realmente cada item (para devolver el stock al
--- mismo lugar al cancelar/eliminar aunque después cambie la configuración).
--- NULL en items anteriores: se usa el cálculo de siempre.
-ALTER TABLE pedidos_items ADD COLUMN IF NOT EXISTS stock_producto_id INTEGER;
-ALTER TABLE pedidos_items ADD COLUMN IF NOT EXISTS stock_acomp_producto_id INTEGER;
 
 -- Método de pago (agregado después: bases existentes lo reciben con ALTER).
 -- NULL = pedidos anteriores a esta columna.
@@ -153,6 +148,12 @@ CREATE TABLE IF NOT EXISTS pedidos_items (
 );
 CREATE INDEX IF NOT EXISTS idx_items_pedido  ON pedidos_items(pedido_id);
 CREATE INDEX IF NOT EXISTS idx_items_destino ON pedidos_items(destino_id, estado);
+
+-- De qué producto se descontó realmente cada item (para devolver el stock al
+-- mismo lugar al cancelar/eliminar aunque después cambie la configuración).
+-- NULL en items anteriores: se usa el cálculo de siempre.
+ALTER TABLE pedidos_items ADD COLUMN IF NOT EXISTS stock_producto_id INTEGER;
+ALTER TABLE pedidos_items ADD COLUMN IF NOT EXISTS stock_acomp_producto_id INTEGER;
 
 -- -----------------------------------------------------------------------------
 -- Keep-alive: una sola fila que el cron actualiza para que Aiven vea actividad
