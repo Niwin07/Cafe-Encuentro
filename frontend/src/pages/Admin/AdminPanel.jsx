@@ -63,6 +63,7 @@ const formVacio = {
   destino_id: '',
   categoria: 'Bebida',
   producto_vinculado_id: '',
+  stock_vinculado_id: '',
   usuario: '',
   password: '',
   acompanamientos_ids: [],
@@ -216,11 +217,13 @@ export default function AdminPanel() {
             nombre: form.nombre,
             descripcion: form.descripcion,
             precio: form.precio,
-            stock: form.stock,
             categoria_id: form.categoria_id,
             destino_id: form.destino_id,
             acompanamientos_ids: form.acompanamientos_ids,
+            // Promo/combo: descuenta del stock de otro producto (el stock propio no se usa)
+            stock_vinculado_id: form.stock_vinculado_id || null,
           };
+          if (!form.stock_vinculado_id) payload.stock = form.stock;
         } else if (activeTab === 'acompanamientos') {
           payload = { nombre: form.nombre, categoria: form.categoria, producto_vinculado_id: form.producto_vinculado_id || null };
           if (!form.producto_vinculado_id) payload.stock = form.stock;
@@ -290,6 +293,7 @@ export default function AdminPanel() {
         destino_id: item?.destino_id ?? '',
         categoria: item?.categoria || 'Bebida',
         producto_vinculado_id: item?.producto_vinculado_id || '',
+        stock_vinculado_id: item?.stock_vinculado_id || '',
         acompanamientos_ids: item?.acompanamientos?.map((a) => a.id) || [],
       });
       setFiltroAcomp('');
@@ -395,6 +399,7 @@ export default function AdminPanel() {
               setNuevoAcompCategoria={setNuevoAcompCategoria}
               creandoAcomp={creandoAcomp}
               onQuickCreateAcomp={handleQuickCreateAcomp}
+              listaProductos={listaProductos}
             />
           )}
 
@@ -445,8 +450,15 @@ const ProductoCampos = memo(function ProductoCampos({
   setNuevoAcompCategoria,
   creandoAcomp,
   onQuickCreateAcomp,
+  listaProductos,
 }) {
   const inputFotoRef = useRef(null);
+  const stockVinculado = !!form.stock_vinculado_id;
+  // Solo se puede descontar de productos "originales" (un nivel de vínculo)
+  const productosParaVincular = useMemo(
+    () => listaProductos.filter((p) => p.id !== editingItem?.id && !p.stock_vinculado_id),
+    [listaProductos, editingItem?.id]
+  );
   const ocupado = generandoImagen || subiendoFoto;
   const filtroLower = filtroAcomp.toLowerCase();
   const acompFiltrados = useMemo(
@@ -515,8 +527,31 @@ const ProductoCampos = memo(function ProductoCampos({
 
       <div className="grid grid-cols-2 gap-3">
         <Input label="Precio" type="number" step="0.01" value={form.precio} onChange={(e) => setField('precio')(e.target.value)} required />
-        <Input label="Stock" type="number" value={form.stock} onChange={(e) => setField('stock')(e.target.value)} required />
+        <Input
+          label="Stock"
+          type="number"
+          value={stockVinculado ? '' : form.stock}
+          onChange={(e) => setField('stock')(e.target.value)}
+          required={!stockVinculado}
+          disabled={stockVinculado}
+          hint={stockVinculado ? 'Usa el stock del producto elegido abajo.' : undefined}
+        />
       </div>
+
+      <Select
+        label="Descontar stock de (opcional)"
+        value={form.stock_vinculado_id}
+        onChange={(e) => setField('stock_vinculado_id')(e.target.value)}
+        icon={Link2}
+        hint="Para promos o combos: cada venta descuenta del stock de ese producto (p. ej. una promo que usa el stock del wrap). La bebida u otra parte se elige como acompañamiento vinculado."
+      >
+        <option value="">-- Stock propio --</option>
+        {productosParaVincular.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.nombre} (Stock: {p.stock})
+          </option>
+        ))}
+      </Select>
 
       <div className="grid grid-cols-2 gap-3">
         <Select label="Categoría" value={form.categoria_id} onChange={(e) => setField('categoria_id')(e.target.value)} required>
@@ -655,6 +690,11 @@ function columnasPara(activeTab) {
             {item.producto_vinculado_id && (
               <Badge variant="gold" size="sm" icon={Link2}>
                 vinculado
+              </Badge>
+            )}
+            {item.stock_vinculado_nombre && (
+              <Badge variant="gold" size="sm" icon={Link2}>
+                stock de {item.stock_vinculado_nombre}
               </Badge>
             )}
           </p>

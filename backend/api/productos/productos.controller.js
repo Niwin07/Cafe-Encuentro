@@ -24,6 +24,37 @@ const validarNumerosProducto = ({ precio, stock, stock_minimo }) => {
 };
 
 /**
+ * Normaliza y valida stock_vinculado_id ("descontar stock de otro producto").
+ * Un solo nivel: el destino no puede estar vinculado, y un producto del que
+ * otros descuentan no puede vincularse. Devuelve un mensaje de error o null.
+ * Si queda vinculado, se ignora el stock propio enviado (no se usa).
+ */
+const validarVinculoStock = async (productoData, idActual = null) => {
+  if (productoData.stock_vinculado_id === undefined) return null;
+  const valor = productoData.stock_vinculado_id;
+  if (valor === null || valor === '' || valor === 0 || valor === '0') {
+    productoData.stock_vinculado_id = null;
+    return null;
+  }
+  const destinoId = Number(valor);
+  if (!Number.isInteger(destinoId) || destinoId <= 0) return 'El producto para descontar stock no es válido';
+  if (idActual && destinoId === Number(idActual)) return 'Un producto no puede descontar stock de sí mismo';
+
+  const destino = await productosModel.obtenerInfoVinculo(destinoId);
+  if (!destino) return 'El producto para descontar stock no existe';
+  if (destino.stock_vinculado_id) {
+    return `"${destino.nombre}" ya descuenta su stock de otro producto; elegí el producto original`;
+  }
+  if (idActual && await productosModel.esDestinoDeVinculo(idActual)) {
+    return 'Otros productos descuentan stock de este; no puede vincularse a su vez';
+  }
+
+  productoData.stock_vinculado_id = destinoId;
+  delete productoData.stock;
+  return null;
+};
+
+/**
  * Obtener todos los productos (público o con filtros)
  * GET /api/productos
  * Query params: activo, categoria_id, destino_id, busqueda
@@ -66,6 +97,11 @@ const obtenerMenu = async (req, res, next) => {
       ingredientes: producto.ingredientes,
       precio: producto.precio,
       stock: producto.stock,
+      // De qué producto sale el stock (el propio id o el producto vinculado):
+      // la caja lo usa para descontar del carrito lo que comparte stock.
+      stock_id: producto.stock_id,
+      stock_vinculado_id: producto.stock_vinculado_id,
+      stock_vinculado_nombre: producto.stock_vinculado_nombre,
       imagen_url: producto.imagen_url,
       categoria: {
         id: producto.categoria_id,
@@ -139,6 +175,11 @@ const crear = async (req, res, next) => {
       return res.status(400).json({ error: 'Datos inválidos', mensaje: errorNumeros });
     }
 
+    const errorVinculo = await validarVinculoStock(productoData);
+    if (errorVinculo) {
+      return res.status(400).json({ error: 'Vínculo de stock inválido', mensaje: errorVinculo });
+    }
+
     // Crear producto
     const productoId = await productosModel.crear(productoData);
 
@@ -185,6 +226,11 @@ const actualizar = async (req, res, next) => {
     const errorNumeros = validarNumerosProducto(productoData);
     if (errorNumeros) {
       return res.status(400).json({ error: 'Datos inválidos', mensaje: errorNumeros });
+    }
+
+    const errorVinculo = await validarVinculoStock(productoData, id);
+    if (errorVinculo) {
+      return res.status(400).json({ error: 'Vínculo de stock inválido', mensaje: errorVinculo });
     }
 
     // Actualizar producto
